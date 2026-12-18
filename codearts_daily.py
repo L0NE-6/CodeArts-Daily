@@ -71,6 +71,10 @@ OPS_CHANNEL = "DESKTOP"
 DELIVERY_PATH = "/v1/ops/delivery?channel=" + OPS_CHANNEL
 CLAIM_PATH = "/v1/ops/claim"
 CONFIRM_PATH = "/v1/ops/confirm"
+INVITE_GENERATE_PATH = "/v1/ops/invite/generate"
+# 学生认证 / 邀请好友必须由真实事件触发（student.certified / invite.success），
+# 服务端对直接领取回 40001；官方活动列表里共 3 类 campaign（另有新用户注册礼）。
+MANUAL_ONLY_TYPES = ("STUDENT_CERTIFIED", "INVITE_USER")
 TOKEN_URL = "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"
 CLIENT_ID = "vscode-codebot"
 REFRESH_LEAD_SECONDS = 15 * 60
@@ -87,6 +91,7 @@ ONLY = None
 PREVIEW_ONLY = False
 NO_NOTIFY = False
 FORCE = False
+INVITE_ONLY = False
 
 
 class CredentialStoreError(RuntimeError):
@@ -162,6 +167,10 @@ TITLE_BY_TYPE = {
     "NEW_USER_REGISTER": "新用户注册礼",
     "STUDENT_CERTIFIED": "学生认证",
     "INVITE_USER": "邀请好友",
+}
+MANUAL_ONLY_HINT = {
+    "STUDENT_CERTIFIED": "需真实学生认证（student.certified）",
+    "INVITE_USER": "需真实好友注册（invite.success）",
 }
 
 
@@ -741,6 +750,7 @@ def fetch_deliveries(credential):
     for item in items:
         if not isinstance(item, dict):
             continue
+        extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
         campaigns.append({
             "id": item.get("campaignId"),
             "key": str(item.get("campaignId")) if item.get("campaignId") is not None else "",
@@ -752,6 +762,8 @@ def fetch_deliveries(credential):
                                     item.get("benefitId"), item.get("benefit_id")),
             "amount": item.get("benefitAmount") or 0,
             "unit": item.get("benefitUnit") or "",
+            "triggerMode": first_text(extra.get("triggerMode")),
+            "triggerEvent": first_text(extra.get("triggerEvent")),
         })
     return campaigns
 
@@ -767,6 +779,31 @@ def is_confirmed(campaign):
 def is_newbie_gift(campaign):
     """新人注册礼：一次性奖励，与每日福利共用领取执行体；学生认证 / 邀请好友不自动领。"""
     return campaign["type"] == "NEW_USER_REGISTER" and bool(campaign["key"])
+
+
+def is_auto_type(campaign):
+    """活动类型是否属于「靠时间推进、可自动领取」的那一类。"""
+    if campaign.get("type") in MANUAL_ONLY_TYPES:
+        return False
+    trigger_mode = campaign.get("triggerMode") or ""
+    return trigger_mode in ("", "MANUAL_CLAIM")
+
+
+def is_auto_claimable(campaign):
+    """服务端明确 claimable 且不依赖真实外部事件的活动才自动领取。
+
+    学生认证 / 邀请好友必须由真实事件触发，服务端会直接拒绝直接领取
+    （code 40001 该活动类型需要先通过触发接口激活，无法直接领取）。
+    """
+    return bool(campaign.get("claimable")) and bool(campaign.get("key")) and is_auto_type(campaign)
+
+
+def fmt_amount(value):
+    try:
+        number = float(value or 0)
+    except Exception:
+        return "0"
+    return str(int(number)) if number.is_integer() else ("%g" % number)
 
 
 def has_work(campaign):
@@ -820,26 +857,35 @@ def do_checkin(credential):
     campaigns = fetch_deliveries(credential)
     daily = [item for item in campaigns if is_daily_login(item)]
     newbie = [item for item in campaigns if is_newbie_gift(item)]
+    manual = [item for item in campaigns if item["type"] in MANUAL_ONLY_TYPES]
+    auto = [item for item in campaigns if is_auto_claimable(item)]
 
     if PREVIEW_ONLY:
         rows = []
-        for item in daily:
-            rows.append("%s:%s(%s)" % (display_title(item), item["status"] or "可领取", item["amount"]))
-        for item in newbie:
+        for item in campaigns:
             state = "已确认" if is_confirmed(item) else (item["status"] or "可领取")
+            if item["type"] in MANUAL_ONLY_TYPES:
+                state = "%s（需人工：%s）" % (state, MANUAL_ONLY_HINT.get(item["type"], item["type"]))
             rows.append("%s:%s(%s)" % (display_title(item), state, item["amount"]))
         return False, "仅预览（--preview）: " + ("; ".join(rows) if rows else "当前没有福利活动"), credential
 
     # 新人礼是一次性奖励：结清记本机后不再重查（与每日链共用同一份台账与限流）
     daily_work = [item for item in daily if has_work(item)]
     newbie_work = [] if ledger.get("newbieSettled") else [item for item in newbie if has_work(item)]
-    todo = daily_work + newbie_work
+    known_keys = {item["key"] for item in daily_work + newbie_work}
+    extra_work = [item for item in auto if has_work(item) and item["key"] not in known_keys]
+    todo = daily_work + newbie_work + extra_work
+    manual_note = "；".join(
+        "%s需人工（%s）" % (display_title(item), MANUAL_ONLY_HINT.get(item["type"], item["type"]))
+        for item in manual)
 
     if not todo:
         if daily and all(is_confirmed(item) for item in daily):
             extra = "；新人注册礼已确认" if newbie and all(is_confirmed(item) for item in newbie) else ""
+            if manual_note:
+                extra += "；" + manual_note
             return False, "今日福利已确认到账" + extra, credential
-        return False, "当前没有可领取的福利活动", credential
+        return False, ("当前没有可领取的福利活动" + ("；" + manual_note if manual_note else "")), credential
 
     now_ms = int(time.time() * 1000)
     if not FORCE:
@@ -905,11 +951,39 @@ def do_checkin(credential):
     parts = []
     done_daily = [item for item in verified if is_daily_login(item) and is_confirmed(item)]
     if done_daily:
-        parts.append("每日福利 %s" % sum(float(item["amount"] or 0) for item in done_daily))
+        parts.append("每日福利 %s" % fmt_amount(sum(float(item["amount"] or 0) for item in done_daily)))
     done_newbie = [item for item in verified_newbie if is_confirmed(item)]
     if done_newbie:
-        parts.append("新人注册礼 %s" % sum(float(item["amount"] or 0) for item in done_newbie))
+        parts.append("新人注册礼 %s" % fmt_amount(sum(float(item["amount"] or 0) for item in done_newbie)))
+    done_extra = [item for item in verified
+                  if is_auto_type(item) and is_confirmed(item)
+                  and not is_daily_login(item) and not is_newbie_gift(item)]
+    if done_extra:
+        parts.append("其他福利 %s" % fmt_amount(sum(float(item["amount"] or 0) for item in done_extra)))
+    if manual_note:
+        parts.append(manual_note)
     return True, "福利已确认到账：%s（本次提交 %d 笔）" % ("；".join(parts) or "已确认", len(submitted)), credential
+
+
+def generate_invite(credential, campaign_id=None):
+    """POST /v1/ops/invite/generate {campaignId}：生成邀请码 / 邀请链接（邀请任务）。
+
+    返回 {inviteCode, inviteUrl, status, valid, activationCount, maxActivations}。
+    campaign_id 省略时从活动列表里找 INVITE_USER 活动的 campaignId。
+    """
+    credential = ensure_fresh(credential)
+    if campaign_id is None:
+        campaigns = fetch_deliveries(credential)
+        invite = next((item for item in campaigns if item["type"] == "INVITE_USER"), None)
+        if invite is None:
+            raise RuntimeError("活动列表里没有 INVITE_USER（推荐码上有礼）活动")
+        campaign_id = invite["id"]
+    data = welfare_request(credential, "POST", INVITE_GENERATE_PATH,
+                           {"campaignId": campaign_id},
+                           extra_headers={"x-snap-traceid": str(uuid.uuid4())})
+    if not isinstance(data, dict):
+        raise RuntimeError("邀请码接口没有返回对象数据")
+    return data
 
 
 # ---------- 推送 ----------
@@ -1011,10 +1085,12 @@ def notify_all(title, content):
 # ---------- 主流程 ----------
 
 def main():
-    global ONLY, PREVIEW_ONLY, NO_NOTIFY, FORCE
+    global ONLY, PREVIEW_ONLY, NO_NOTIFY, FORCE, INVITE_ONLY
     args = sys.argv[1:]
     if "--preview" in args:
         PREVIEW_ONLY = True
+    if "--invite" in args:
+        INVITE_ONLY = True
     if "--force" in args:
         FORCE = True
     if "--no-notify" in args:
@@ -1048,6 +1124,14 @@ def main():
             report.append("账号%d %s: ⛔ %s" % (index, credential["note"], message))
             continue
         try:
+            if INVITE_ONLY:
+                invite = generate_invite(credential)
+                message = "邀请链接：%s（邀请码 %s）" % (
+                    first_text(invite.get("inviteUrl")) or "未返回",
+                    first_text(invite.get("inviteCode")) or "未返回")
+                log("   🔗 %s" % message)
+                report.append("账号%d %s: 🔗 %s" % (index, credential["note"], message))
+                continue
             success, message, _ = do_checkin(credential)
             log("   %s %s" % ("✅" if success else "ℹ️", message))
             report.append("账号%d %s: %s %s" % (index, credential["note"], "✅" if success else "ℹ️", message))
