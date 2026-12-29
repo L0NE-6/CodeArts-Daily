@@ -139,6 +139,26 @@ class CodeArtsTaskCenterTests(unittest.TestCase):
         self.assertIn("学生认证需人工", message)
         self.assertIn("邀请好友需人工", message)
 
+    def test_confirm_invite_posts_invite_code_in_query(self):
+        calls = []
+
+        def fake_welfare(cred, method, path, body=None, extra_headers=None):
+            calls.append((method, path, body, extra_headers))
+            return {"ok": True}
+
+        with mock.patch.object(daily, "welfare_request", side_effect=fake_welfare):
+            data = daily.confirm_invite(credential(), "INV 123")
+        self.assertEqual({"ok": True}, data)
+        method, path, body, extra_headers = calls[0]
+        self.assertEqual("POST", method)
+        self.assertEqual("/v1/ops/invite/confirm-by-code?inviteCode=INV%20123", path)
+        self.assertIsNone(body)
+        self.assertIn("x-snap-traceid", extra_headers)
+
+    def test_confirm_invite_rejects_empty_code(self):
+        with self.assertRaisesRegex(RuntimeError, "邀请码"):
+            daily.confirm_invite(credential(), "   ")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,8 @@
    python codearts_daily.py --only 2      只跑第 2 个账号
    python codearts_daily.py --force       忽略本地写请求限流（当天最多 6 次 / 间隔 10 分钟）
    python codearts_daily.py --no-notify   不推送
+   python codearts_daily.py --invite      只生成邀请链接
+   python codearts_daily.py --invite-confirm CODE  用邀请码确认邀请关系
 
 📄 依赖：requests（自动续期另需 cryptography）
 """
@@ -54,7 +56,7 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -72,6 +74,9 @@ DELIVERY_PATH = "/v1/ops/delivery?channel=" + OPS_CHANNEL
 CLAIM_PATH = "/v1/ops/claim"
 CONFIRM_PATH = "/v1/ops/confirm"
 INVITE_GENERATE_PATH = "/v1/ops/invite/generate"
+INVITE_CONFIRM_PATH = "/v1/ops/invite/confirm-by-code"
+# 华为 WAF 按 UA 拦：官方插件 UA 才放行（UA 不参与签名，签名后再补）。
+CODEARTS_UA = "codearts-agent/5.2.0"
 # 学生认证 / 邀请好友必须由真实事件触发（student.certified / invite.success），
 # 服务端对直接领取回 40001；官方活动列表里共 3 类 campaign（另有新用户注册礼）。
 MANUAL_ONLY_TYPES = ("STUDENT_CERTIFIED", "INVITE_USER")
@@ -92,6 +97,7 @@ PREVIEW_ONLY = False
 NO_NOTIFY = False
 FORCE = False
 INVITE_ONLY = False
+INVITE_CONFIRM_CODE = ""
 
 
 class CredentialStoreError(RuntimeError):
@@ -703,6 +709,7 @@ def welfare_request(credential, method, path, body=None, extra_headers=None):
         headers.update(extra_headers)
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8") if body is not None else b""
     signed = sign_request(method, url, headers, payload, credential, include_host=True)
+    signed["User-Agent"] = CODEARTS_UA
     response = request(method, url, headers=signed, data=payload if body is not None else None, timeout=20)
     raw_text = response.text or ""
     text = raw_text[:300]
@@ -986,6 +993,17 @@ def generate_invite(credential, campaign_id=None):
     return data
 
 
+def confirm_invite(credential, invite_code):
+    """POST /v1/ops/invite/confirm-by-code?inviteCode=...（被邀请方注册后绑定邀请人）。"""
+    code = str(invite_code or "").strip()
+    if not code:
+        raise RuntimeError("邀请码不能为空")
+    path = INVITE_CONFIRM_PATH + "?inviteCode=" + quote(code, safe="")
+    data = welfare_request(credential, "POST", path,
+                           extra_headers={"x-snap-traceid": str(uuid.uuid4())})
+    return data if isinstance(data, dict) else {}
+
+
 # ---------- 推送 ----------
 
 def post_json(url, payload, timeout=20):
@@ -1085,12 +1103,16 @@ def notify_all(title, content):
 # ---------- 主流程 ----------
 
 def main():
-    global ONLY, PREVIEW_ONLY, NO_NOTIFY, FORCE, INVITE_ONLY
+    global ONLY, PREVIEW_ONLY, NO_NOTIFY, FORCE, INVITE_ONLY, INVITE_CONFIRM_CODE
     args = sys.argv[1:]
     if "--preview" in args:
         PREVIEW_ONLY = True
     if "--invite" in args:
         INVITE_ONLY = True
+    if "--invite-confirm" in args:
+        position = args.index("--invite-confirm")
+        if position + 1 < len(args) and not args[position + 1].startswith("--"):
+            INVITE_CONFIRM_CODE = args[position + 1].strip()
     if "--force" in args:
         FORCE = True
     if "--no-notify" in args:
@@ -1124,6 +1146,12 @@ def main():
             report.append("账号%d %s: ⛔ %s" % (index, credential["note"], message))
             continue
         try:
+            if INVITE_CONFIRM_CODE:
+                confirm_invite(credential, INVITE_CONFIRM_CODE)
+                message = "邀请码 %s 已确认" % INVITE_CONFIRM_CODE
+                log("   🔗 %s" % message)
+                report.append("账号%d %s: 🔗 %s" % (index, credential["note"], message))
+                continue
             if INVITE_ONLY:
                 invite = generate_invite(credential)
                 message = "邀请链接：%s（邀请码 %s）" % (

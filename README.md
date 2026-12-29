@@ -6,7 +6,7 @@
 
 **CodeArts 每日福利与新人注册礼领取，以 delivery → claim → confirm → delivery 回读闭环确认到账。**
 
-> 当前版本：**v1.0.6**（2026-11-04） · 核心能力：PKCE + DPoP 登录、HMAC 签名、凭据续期、福利确认、幂等限流
+> 当前版本：**v1.0.7**（2026-12-29） · 核心能力：PKCE + DPoP 登录、HMAC 签名、官方 UA、凭据续期、福利确认、邀请码确认、幂等限流
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -188,6 +188,8 @@ Actions 不保留本地凭据文件和台账。refresh token 轮换后需要重�
 | `python codearts_daily.py --force` | 跳过本地写请求限流 |
 | `python codearts_daily.py --only 2` | 只处理第二个账号 |
 | `python codearts_daily.py --no-notify` | 关闭本轮推送 |
+| `python codearts_daily.py --invite` | 只生成邀请码 / 邀请链接 |
+| `python codearts_daily.py --invite-confirm CODE` | 用邀请码确认邀请关系（被邀请方注册后） |
 
 输出按账号分块，显示每日福利、新人注册礼、实际金额、确认状态和终态错误。进程正常结束不代表每个账号都成功，必须查看逐账号报告。
 
@@ -282,7 +284,7 @@ CodeArts-Daily/
 <a id="release"></a>
 ## 📦 版本与发布
 
-- 当前版本：`v1.0.6`，续期时保留凭据中的 OAuth client_id。
+- 当前版本：`v1.0.7`，ops 请求补官方 `User-Agent`，新增 `--invite-confirm` 邀请码确认。
 - 历史版本保留在 [Releases](https://github.com/L0NE-6/CodeArts-Daily/releases)。
 - 每次发布包含完整包、脚本单文件和校验文件。
 - 变更记录见 [CHANGELOG.md](CHANGELOG.md)。

@@ -46,11 +46,13 @@ class CodeArtsCoreTests(unittest.TestCase):
 
         def request(method, url, headers=None, data=None, timeout=20):
             captured["url"] = url
+            captured["sent_headers"] = dict(headers or {})
             return FakeResponse(payload={"code": 200, "result": {"items": [1]}})
 
         module = load_functions(
             "welfare_request",
             BASE="https://example.test",
+            CODEARTS_UA="codearts-agent/5.2.0",
             sign_request=sign_request,
             request=request,
             json_of=lambda response: response.payload,
@@ -64,6 +66,9 @@ class CodeArtsCoreTests(unittest.TestCase):
         self.assertTrue(captured["include_host"])
         self.assertEqual("zh-cn", captured["headers"]["X-Language"])
         self.assertEqual("trace-id", captured["headers"]["x-snap-traceid"])
+        # UA 不参与签名：签名之后补，且必须发出去
+        self.assertNotIn("User-Agent", captured["headers"])
+        self.assertEqual("codearts-agent/5.2.0", captured["sent_headers"]["User-Agent"])
 
     def test_claim_and_confirm_use_user_benefit_id(self):
         calls = []
@@ -400,6 +405,7 @@ class CodeArtsCoreTests(unittest.TestCase):
         module = load_functions(
             "TerminalCredentialError", "SessionExpiredError", "welfare_request",
             BASE="https://example.test",
+            CODEARTS_UA="codearts-agent/5.2.0",
             sign_request=lambda method, url, headers, body_bytes, credential,
             include_host=False: dict(headers, Authorization="signed"),
             request=lambda *args, **kwargs: FakeResponse(
@@ -416,6 +422,7 @@ class CodeArtsCoreTests(unittest.TestCase):
         module = load_functions(
             "TerminalCredentialError", "SessionExpiredError", "welfare_request",
             BASE="https://example.test",
+            CODEARTS_UA="codearts-agent/5.2.0",
             sign_request=lambda method, url, headers, body_bytes, credential,
             include_host=False: dict(headers, Authorization="signed"),
             request=lambda *args, **kwargs: FakeResponse(

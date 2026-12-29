@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.7（2026-12-29）
+
+- ops 请求补官方 `User-Agent: codearts-agent/5.2.0`：华为 WAF 会按 UA 拦截（非官方 UA 可能返回 403 `TM.00000001`）；UA 不参与签名，签名之后再写入请求头，不改变 `Authorization` 计算结果。
+- 新增 `POST /v1/ops/invite/confirm-by-code?inviteCode=...`（`confirm_invite`）与 CLI `--invite-confirm CODE`：被邀请方注册后用邀请码确认邀请关系；路由已按官方打包产物与网关实测（无鉴权返回 401 `APIG.0301`，GET 返回 `method GET not found`）。
+- 测试：新增 UA 发出、`confirm_invite` 查询串/空码回归，测试总数 28 项 + 12 subtests；`py_compile`、`pytest` 通过。
+
 ## v1.0.6（2026-11-04）
 
 - 修复：续期 OAuth `client_id` 固定为 `vscode-codebot`。使用其他客户端首次登录得到的 refresh token 与固定值不匹配时，续期会返回 `STS5.1806`，临时凭据过期后账号即不可用。
